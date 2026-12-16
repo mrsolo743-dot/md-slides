@@ -15,12 +15,15 @@ from typing import Optional
 from . import __version__
 from .deck import Deck, Slide, parse_deck
 from .markdown import MarkdownRenderer
+from .themes import BUILTIN_THEMES, ThemeError, ThemeFile, load_theme_file, safe_inline_css
 
-THEMES = ("light", "dark", "terminal", "sepia")
+THEMES = BUILTIN_THEMES
 ASPECTS = {"16:9": (1280, 720), "4:3": (1280, 960), "16:10": (1280, 800)}
 _SAFE_CSS_VALUE = re.compile(r"^[#\w\s.,%()/-]+$")
 _SAFE_CLASS = re.compile(r"^[\w-]+$")
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+_TRUE = ("true", "yes", "1", "on")
+_FALSE = ("false", "no", "0", "off")
 
 
 class BuildError(ValueError):
@@ -31,6 +34,7 @@ class BuildError(ValueError):
 class BuildOptions:
     theme: Optional[str] = None          # переопределяет theme из front matter
     aspect: Optional[str] = None         # 16:9 | 4:3 | 16:10
+    theme_file: Optional[Path] = None    # пользовательский CSS с темами (переопределяет theme-file)
     embed_images: bool = False           # встраивать локальные картинки как data: URI
     base_dir: Optional[Path] = None      # относительно чего искать картинки
     live_reload: bool = False            # опрос /__version (режим serve)
@@ -70,7 +74,7 @@ def _slide_html(slide: Slide, deck: Deck, total: int, opts: BuildOptions) -> str
     resolver = None
     if opts.embed_images:
         resolver = make_image_resolver(opts.base_dir or Path.cwd(), opts.warnings)
-    fragments = slide.directives.get("fragments", "false").lower() in ("true", "yes", "1", "on")
+    fragments = slide.directives.get("fragments", "false").lower() in _TRUE
     renderer = MarkdownRenderer(resolve_image=resolver, fragments=fragments)
 
     classes = ["slide"]
@@ -95,15 +99,22 @@ def _slide_html(slide: Slide, deck: Deck, total: int, opts: BuildOptions) -> str
         attrs.append(f'id="{slide_id}"')
     if styles:
         attrs.append(f'style="{html.escape(";".join(styles))}"')
+    fit = slide.directives.get("fit", "").lower()
+    if fit in _FALSE:
+        attrs.append('data-fit="off"')
+    elif fit in _TRUE:
+        attrs.append('data-fit="on"')
+    elif fit:
+        opts.warnings.append(f"слайд {slide.index + 1}: fit ожидает on/off, получено {fit!r}")
     attrs.append('role="region"')
     attrs.append(f'aria-label="Слайд {slide.index + 1} из {total}"')
 
-    parts = [f"<section {' '.join(attrs)}>", renderer.render(slide.source)]
+    parts = [f"<section {' '.join(attrs)}>", '<div class="slide-content">', renderer.render(slide.source), "</div>"]
     if slide.notes:
         parts.append(f'<aside class="notes">{MarkdownRenderer().render(slide.notes)}</aside>')
 
     footer = deck.meta.get("footer", "")
-    paginate = deck.meta.get("paginate", "").lower() in ("true", "yes", "1", "on")
+    paginate = deck.meta.get("paginate", "").lower() in _TRUE
     if footer or paginate:
         num = f"{slide.index + 1} / {total}" if paginate else ""
         parts.append(
@@ -113,12 +124,41 @@ def _slide_html(slide: Slide, deck: Deck, total: int, opts: BuildOptions) -> str
     return "\n".join(parts)
 
 
+def theme_file_path(deck: Deck, opts: BuildOptions) -> Optional[Path]:
+    """Путь к пользовательской теме: из опций или из front matter (относительно исходника)."""
+    if opts.theme_file:
+        return Path(opts.theme_file)
+    meta_value = deck.meta.get("theme-file")
+    if meta_value:
+        return (opts.base_dir or Path.cwd()) / meta_value
+    return None
+
+
+def load_custom_theme(deck: Deck, opts: BuildOptions) -> Optional[ThemeFile]:
+    path = theme_file_path(deck, opts)
+    if path is None:
+        return None
+    try:
+        return load_theme_file(path)
+    except ThemeError as exc:
+        raise BuildError(str(exc)) from exc
+
+
 def build_html(deck: Deck, opts: Optional[BuildOptions] = None) -> str:
     """Собирает HTML-страницу. Бросает BuildError при некорректных настройках."""
     opts = opts or BuildOptions()
-    theme = (opts.theme or deck.meta.get("theme") or "light").lower()
-    if theme not in THEMES:
-        raise BuildError(f"неизвестная тема {theme!r}; доступны: {', '.join(THEMES)}")
+    custom = load_custom_theme(deck, opts)
+    themes = list(THEMES)
+    if custom:
+        opts.warnings.extend(f"тема: {w}" for w in custom.warnings)
+        themes += [n for n in custom.names if n not in themes]
+    default_theme = custom.names[0] if custom else "light"
+    theme = (opts.theme or deck.meta.get("theme") or default_theme).lower()
+    if theme not in themes:
+        raise BuildError(f"неизвестная тема {theme!r}; доступны: {', '.join(themes)}")
+    fit_meta = deck.meta.get("fit", "on").lower()
+    if fit_meta not in _TRUE + _FALSE:
+        raise BuildError(f"fit во front matter ожидает true/false, получено {fit_meta!r}")
     aspect = opts.aspect or deck.meta.get("aspect") or "16:9"
     if aspect not in ASPECTS:
         raise BuildError(f"неизвестное соотношение сторон {aspect!r}; доступны: {', '.join(ASPECTS)}")
@@ -138,7 +178,8 @@ def build_html(deck: Deck, opts: Optional[BuildOptions] = None) -> str:
 
     config = {
         "title": deck.title,
-        "themes": list(THEMES),
+        "themes": themes,
+        "fit": fit_meta in _TRUE,
         "width": width,
         "height": height,
         "live": opts.live_reload,
@@ -152,7 +193,8 @@ def build_html(deck: Deck, opts: Optional[BuildOptions] = None) -> str:
             "version": __version__,
             "meta_tags": meta_tags,
             "title": html.escape(deck.title),
-            "css": _asset("style.css"),
+            "css": _asset("style.css") + ("\n/* ---- тема: " + custom.path.name.replace("*/", "* /") + " ---- */\n"
+                                           + safe_inline_css(custom.css) if custom else ""),
             "width": str(width),
             "height": str(height),
             "theme": theme,

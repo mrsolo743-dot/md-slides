@@ -19,11 +19,13 @@
   const presNext = document.querySelector(".pres-next");
   const presTimer = document.getElementById("pres-timer");
   const presClock = document.getElementById("pres-clock");
+  const presStatus = document.getElementById("pres-status");
 
   const W = config.width, H = config.height;
   const total = slides.length;
   let current = 0;
   let timerStart = null;
+  const isSpeaker = new URLSearchParams(location.search).has("speaker");
 
   // ---------------------------------------------------------------- состояние
   const fragmentsOf = (i) => Array.from(slides[i].querySelectorAll(".fragment"));
@@ -45,12 +47,14 @@
     setFragments(current, fragments === "all" ? Infinity : 0);
     progress.style.width = (total > 1 ? (current / (total - 1)) * 100 : 100) + "%";
     counter.textContent = current + 1 + " / " + total;
-    document.title = (slide.dataset.title ? slide.dataset.title + " — " : "") + config.title;
+    document.title = (isSpeaker ? "Докладчик — " : "") +
+      (slide.dataset.title ? slide.dataset.title + " — " : "") + config.title;
     if (updateHash) {
       const hash = "#" + (current + 1);
       if (location.hash !== hash) history.replaceState(null, "", hash);
     }
     updatePresenter();
+    broadcast();
   }
 
   function next() {
@@ -58,6 +62,7 @@
     const shown = visibleFragments(current);
     if (shown < frags.length) {
       setFragments(current, shown + 1);
+      broadcast();
       return;
     }
     if (current < total - 1) show(current + 1);
@@ -67,6 +72,7 @@
     const shown = visibleFragments(current);
     if (shown > 0) {
       setFragments(current, shown - 1);
+      broadcast();
       return;
     }
     if (current > 0) show(current - 1, { fragments: "all" });
@@ -78,6 +84,189 @@
     const scale = Math.min(rect.width / W, rect.height / H) * 0.96;
     stage.style.setProperty("--scale", String(Math.max(scale, 0.05)));
     if (body.classList.contains("presenter")) fitPreview();
+  }
+
+  // ----------------------------------------------------------- автоподгонка
+  // Если содержимое не помещается на слайд, обёртка .slide-content
+  // уменьшается через transform. Чтобы вёрстка внутри не «поехала», обёртке
+  // задаётся увеличенный в 1/f раз размер, и после масштаба она ровно
+  // занимает область слайда. Размер слайда фиксирован (W×H до общего
+  // масштаба сцены), поэтому пересчёт нужен только после загрузки
+  // картинок и шрифтов, а не при изменении окна.
+  const MIN_FIT = 0.5;
+
+  function fitSlide(slide) {
+    const content = slide.querySelector(":scope > .slide-content");
+    if (!content) return 1;
+    content.classList.remove("fitted");
+    content.style.transform = content.style.width = content.style.height = "";
+    delete slide.dataset.scale;
+    const enabled = slide.dataset.fit ? slide.dataset.fit === "on" : config.fit !== false;
+    if (!enabled) return 1;
+
+    const measuring = !slide.classList.contains("active");
+    if (measuring) slide.classList.add("measuring");
+    const cs = getComputedStyle(slide);
+    const availH = slide.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const availW = slide.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    content.classList.add("fitted"); // естественная высота, без растягивания
+    const needH = content.offsetHeight;
+    const needW = content.scrollWidth;
+    let f = 1;
+    if (needH > availH + 1) f = Math.min(f, availH / needH);
+    if (needW > availW + 1) f = Math.min(f, availW / needW);
+    if (f < 1) {
+      // При масштабе f обёртка шире в 1/f раз, текст переносится реже и
+      // становится ниже — значит, f из первого замера занижен. Ищем
+      // наибольший f, при котором содержимое помещается (высота монотонно
+      // растёт вместе с f), двоичным поиском за несколько замеров.
+      const fits = (k) => {
+        content.style.width = availW / k + "px";
+        return content.offsetHeight * k <= availH + 1 && content.scrollWidth <= availW / k + 1;
+      };
+      let lo = Math.max(f, MIN_FIT), hi = 1;
+      if (!fits(lo)) {
+        f = MIN_FIT; // не помещается даже при минимуме — линтер предупредит
+      } else {
+        for (let step = 0; step < 8 && hi - lo > 0.005; step++) {
+          const mid = (lo + hi) / 2;
+          if (fits(mid)) lo = mid; else hi = mid;
+        }
+        f = lo;
+      }
+      content.style.width = availW / f + "px";
+      content.style.height = availH / f + "px";
+      content.style.transform = "scale(" + f.toFixed(4) + ")";
+      slide.dataset.scale = f.toFixed(2);
+    } else {
+      content.classList.remove("fitted");
+    }
+    if (measuring) slide.classList.remove("measuring");
+    return f;
+  }
+
+  function fitAll() {
+    slides.forEach(fitSlide);
+  }
+
+  // ---------------------------------------------------------------- уведомления
+  let toastEl = null, toastTimer = null;
+  function toast(text) {
+    if (!toastEl) {
+      toastEl = document.createElement("div");
+      toastEl.className = "toast";
+      toastEl.setAttribute("role", "status");
+      body.appendChild(toastEl);
+    }
+    toastEl.textContent = text;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 3500);
+  }
+
+  // ------------------------------------------------- окно докладчика и синхронизация
+  // Окна одной презентации обмениваются состоянием {номер слайда, фрагменты,
+  // затемнение}. Два канала: postMessage между окном и открытым из него окном
+  // докладчика (работает и для file://) и BroadcastChannel для любых вкладок
+  // того же источника (например, при md-slides serve). Одно сообщение может
+  // прийти по обоим каналам, причём каналы не упорядочены между собой, поэтому
+  // у каждого отправителя есть счётчик seq: устаревшие сообщения отбрасываются.
+  // Флаг applying не даёт принятому состоянию разойтись эхом обратно.
+  const selfId = Math.random().toString(36).slice(2);
+  const peers = new Set();
+  let channel = null;
+  let applying = false;
+  let linked = false;
+  let seq = 0;
+  const lastSeq = Object.create(null);
+
+  function stateMessage(kind) {
+    return {
+      type: "md-slides", kind: kind, from: selfId, seq: ++seq, deck: config.title,
+      index: current, fragments: visibleFragments(current), blackout: body.classList.contains("blackout"),
+    };
+  }
+
+  function send(msg) {
+    peers.forEach((w) => {
+      if (!w || w.closed) { peers.delete(w); return; }
+      try { w.postMessage(msg, "*"); } catch (e) { /* окно недоступно */ }
+    });
+    if (channel) {
+      try { channel.postMessage(msg); } catch (e) { /* канал закрыт */ }
+    }
+  }
+
+  function broadcast() {
+    if (!applying) send(stateMessage("state"));
+  }
+
+  function receive(msg) {
+    if (!msg || msg.type !== "md-slides" || msg.from === selfId || msg.deck !== config.title) return;
+    if (typeof msg.from !== "string" || !Number.isInteger(msg.seq)) return;
+    if (lastSeq[msg.from] !== undefined && msg.seq <= lastSeq[msg.from]) return; // дубль или устаревшее
+    lastSeq[msg.from] = msg.seq;
+    linked = true;
+    if (msg.kind === "hello") {
+      send(stateMessage("state"));
+    } else if (msg.kind === "state" && Number.isInteger(msg.index)) {
+      applying = true;
+      try {
+        if (msg.index !== current) show(msg.index);
+        const n = Math.max(0, Math.min(fragmentsOf(current).length, msg.fragments | 0));
+        setFragments(current, n);
+        body.classList.toggle("blackout", !!msg.blackout);
+      } finally {
+        applying = false;
+      }
+    }
+    updateStatus();
+  }
+
+  try {
+    if ("BroadcastChannel" in window) {
+      channel = new BroadcastChannel("md-slides:" + config.title);
+      channel.onmessage = (e) => receive(e.data);
+    }
+  } catch (e) { channel = null; /* например, file:// в некоторых браузерах */ }
+
+  window.addEventListener("message", (e) => {
+    // принимаем только от окон, с которыми связаны сами: окно зала — от открытого
+    // им окна докладчика, окно докладчика — от открывшего его окна зала
+    if (!e.source) return;
+    if (e.origin !== "null" && location.origin !== "null" && e.origin !== location.origin) return;
+    if (peers.has(e.source) || (isSpeaker && e.source === window.opener)) receive(e.data);
+  });
+
+  function updateStatus() {
+    if (!presStatus || !isSpeaker) return;
+    presStatus.textContent = "Слайд " + (current + 1) + " из " + total + " · " +
+      (linked ? "окно зала подключено" : "ждём окно зала…");
+    if (body.classList.contains("blackout")) {
+      const b = document.createElement("span");
+      b.className = "black";
+      b.textContent = "экран затемнён";
+      presStatus.appendChild(b);
+    }
+  }
+
+  function openSpeaker() {
+    if (isSpeaker) { toast("Это и есть окно докладчика"); return; }
+    const url = location.href.split("#")[0].split("?")[0] + "?speaker#" + (current + 1);
+    let w = null;
+    try { w = window.open(url, "md-slides-speaker", "popup,width=1200,height=720"); } catch (e) { w = null; }
+    if (!w) {
+      toast("Браузер заблокировал окно — разрешите всплывающие окна для этой страницы");
+      return;
+    }
+    peers.add(w);
+    toast("Окно докладчика открыто — перетащите его на свой экран");
+  }
+
+  function toggleBlackout() {
+    body.classList.toggle("blackout");
+    broadcast();
+    updateStatus();
   }
 
   // ---------------------------------------------------------------- оверлеи
@@ -187,7 +376,7 @@
 
   function tick() {
     if (!body.classList.contains("presenter")) return;
-    presTimer.textContent = fmt(Date.now() - timerStart);
+    presTimer.textContent = fmt(Date.now() - (timerStart === null ? Date.now() : timerStart));
     const now = new Date();
     presClock.textContent = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
   }
@@ -198,6 +387,7 @@
   }
 
   function updatePresenter() {
+    updateStatus();
     if (!body.classList.contains("presenter")) return;
     const notes = slides[current].querySelector(".notes");
     presNotes.innerHTML = notes ? notes.innerHTML : "";
@@ -232,6 +422,7 @@
     const idx = themes.indexOf(body.dataset.theme);
     body.dataset.theme = themes[(idx + 1) % themes.length];
     try { localStorage.setItem(themeKey, body.dataset.theme); } catch (e) { /* нет хранилища */ }
+    fitAll(); // у тем разные шрифты — подгонку нужно пересчитать
   }
 
   try {
@@ -283,7 +474,8 @@
       case "t": case "T": cycleTheme(); break;
       case "g": case "G": openGoto(); break;
       case "o": case "O": openOverview(); break;
-      case "b": case "B": case ".": body.classList.toggle("blackout"); break;
+      case "b": case "B": case ".": toggleBlackout(); break;
+      case "s": case "S": openSpeaker(); break;
       case "r": case "R": timerStart = Date.now(); tick(); break;
       case "?": closeOverlays(); overlays.help.classList.add("open"); break;
       default: return;
@@ -333,13 +525,35 @@
   // ---------------------------------------------------------------- старт
   const start = parseInt(location.hash.slice(1), 10);
   current = 0;
+  if (isSpeaker) {
+    body.classList.add("presenter", "speaker");
+    timerStart = Date.now();
+    if (window.opener) peers.add(window.opener);
+  }
+  fitAll();
   fit();
+  applying = true; // начальный показ не рассылаем: окно докладчика сначала спросит состояние
   show(isNaN(start) ? 0 : start - 1);
+  applying = false;
+  if (isSpeaker) {
+    send(stateMessage("hello"));
+  }
+  tick();
+
+  // картинки и шрифты меняют высоту содержимого — подгоняем ещё раз
+  window.addEventListener("load", fitAll);
+  stage.querySelectorAll("img").forEach((img) => {
+    if (!img.complete) img.addEventListener("load", () => fitSlide(img.closest(".slide")));
+  });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitAll).catch(() => {});
 
   // API для отладки и тестов.
   window.mdSlides = {
-    next, prev, show, total,
+    next, prev, show, total, fitAll, openSpeaker,
     get current() { return current; },
+    get speaker() { return isSpeaker; },
+    get peers() { return peers.size; },
+    scaleOf: (i) => parseFloat(slides[i].dataset.scale || "1"),
     get visibleFragments() { return visibleFragments(current); },
   };
 })();

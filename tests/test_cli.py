@@ -33,9 +33,13 @@ def test_build_reports_warnings(tmp_path, capsys):
     assert "картинка не найдена" in capsys.readouterr().err
 
 
-def test_invalid_theme_rejected_by_argparse(tmp_path):
-    with pytest.raises(SystemExit):
-        main(["build", "a.md", "--theme", "neon"])
+def test_invalid_theme_reported(tmp_path, capsys):
+    # с появлением --theme-file список тем не фиксирован, поэтому проверяет сборка, а не argparse
+    src = tmp_path / "a.md"
+    src.write_text("# A", encoding="utf-8")
+    assert main(["build", str(src), "--theme", "neon"]) == 1
+    err = capsys.readouterr().err
+    assert "неизвестная тема" in err and "light" in err
 
 
 def test_init_and_no_overwrite(tmp_path, capsys):

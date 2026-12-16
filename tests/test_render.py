@@ -113,4 +113,4 @@ def test_example_deck_builds():
     from importlib import resources
     text = resources.files("md_slides").joinpath("assets", "example.md").read_text(encoding="utf-8")
     page = build_html(parse_deck(text))
-    assert page.count('<section class="slide') == 7
+    assert page.count('<section class="slide') == 11

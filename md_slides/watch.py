@@ -5,7 +5,15 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
+
+
+def _file_signature(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    return (st.st_mtime_ns, st.st_size)
 
 
 class FileWatcher:
@@ -13,21 +21,34 @@ class FileWatcher:
 
     Опрос выбран сознательно: он работает одинаково на Linux, macOS и Windows
     и не требует сторонних библиотек вроде watchdog.
+
+    ``extra`` — функция, возвращающая дополнительные файлы для слежения
+    (например, файл темы из front matter). Она вызывается на каждом шаге,
+    поэтому список может меняться вместе с исходником.
     """
 
-    def __init__(self, path: Path, callback: Callable[[], None], interval: float = 0.5):
+    def __init__(self, path: Path, callback: Callable[[], None], interval: float = 0.5,
+                 extra: Optional[Callable[[], Iterable[Path]]] = None):
         self.path = Path(path)
         self.callback = callback
         self.interval = interval
+        self.extra = extra
+        self._last_extra: tuple = ()
         self._stop = threading.Event()
         self._last = self._signature()
 
-    def _signature(self) -> Optional[tuple[float, int]]:
-        try:
-            st = self.path.stat()
-        except FileNotFoundError:
+    def _signature(self):
+        main = _file_signature(self.path)
+        if main is None:
             return None
-        return (st.st_mtime_ns, st.st_size)
+        extra = self._last_extra
+        if self.extra is not None:
+            try:
+                extra = tuple((str(p), _file_signature(Path(p))) for p in self.extra())
+            except Exception:  # noqa: BLE001 - слежение не должно падать из-за ошибки в исходнике
+                extra = self._last_extra  # файл, например, дописывается — оставляем прежний список
+            self._last_extra = extra
+        return (main, extra)
 
     def check(self) -> bool:
         """Один шаг опроса. Возвращает True, если файл изменился (callback вызван)."""

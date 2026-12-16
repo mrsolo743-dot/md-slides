@@ -3,11 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="generator" content="md-slides 1.0.0">
+<meta name="generator" content="md-slides 1.1.0">
 <meta name="author" content="Тимур Иванов">
 <title>md-slides — презентации из Markdown</title>
 <style>
-/* md-slides: стили презентации. Темы задаются переменными на [data-theme]. */
+/* md-slides: стили презентации. Темы задаются переменными на [data-theme].
+   Значения светлой темы стоят и на :root — это запасные значения для
+   пользовательских тем, в которых задана не каждая переменная. */
 :root {
   --slide-w: 1280px;
   --slide-h: 720px;
@@ -15,7 +17,7 @@
   --mono: "JetBrains Mono", "Fira Code", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
 }
 
-[data-theme="light"] {
+[data-theme="light"], :root {
   --bg: #eef0f4; --slide-bg: #ffffff; --fg: #1c2230; --muted: #5b6475; --accent: #2f6fed;
   --code-bg: #f4f6fa; --code-fg: #1c2230; --border: #d9dee8; --quote: #2f6fed;
   --tok-keyword: #a626a4; --tok-string: #50a14f; --tok-comment: #9aa1ad; --tok-number: #c46a00;
@@ -63,8 +65,15 @@ body {
   border-radius: 6px; box-shadow: 0 20px 60px rgba(0,0,0,.25); overflow: hidden;
   font-size: 30px; line-height: 1.45;
 }
-.slide.active { display: flex; }
+.slide.active, .slide.measuring { display: flex; }
+.slide.measuring { visibility: hidden; }
 .slide.center { justify-content: center; text-align: center; }
+/* обёртка содержимого: её уменьшает автоподгонка (app.js → fitSlide) */
+.slide-content {
+  display: flex; flex-direction: column; justify-content: inherit; flex: 1 1 auto; min-height: 0;
+  transform-origin: 0 0;
+}
+.slide-content.fitted { flex: none; }
 .slide.center ul, .slide.center ol { text-align: left; margin-left: auto; margin-right: auto; }
 .slide.title h1 { font-size: 80px; }
 
@@ -178,21 +187,35 @@ body {
 .presenter-ui { display: none; }
 body.presenter .viewport { right: 38%; bottom: 0; }
 body.presenter .presenter-ui {
-  display: grid; position: fixed; top: 0; right: 0; bottom: 0; width: 38%; z-index: 4;
-  grid-template-rows: auto auto auto 1fr; gap: 14px; padding: 16px; background: var(--bg);
+  display: flex; flex-direction: column; position: fixed; top: 0; right: 0; bottom: 0; width: 38%; z-index: 4;
+  gap: 14px; padding: 16px; background: var(--bg);
   border-left: 1px solid var(--border); font-family: system-ui, sans-serif;
 }
 .pres-clock { display: flex; justify-content: space-between; align-items: baseline; font: 600 28px var(--mono); }
 .pres-clock small { font-size: 14px; color: var(--muted); font-weight: 400; }
-.pres-next { position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 6px; border: 1px solid var(--border); background: var(--slide-bg); }
+.pres-next { flex: none; position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 6px; border: 1px solid var(--border); background: var(--slide-bg); }
 .pres-next .thumb-inner { transform-origin: 0 0; }
 .pres-next-label { font-size: 13px; color: var(--muted); margin-bottom: -8px; }
 .pres-next .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); }
-.pres-notes { overflow: auto; background: var(--slide-bg); border: 1px solid var(--border); border-radius: 6px; padding: 14px 18px; font-size: 20px; line-height: 1.5; }
+.pres-notes { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--slide-bg); border: 1px solid var(--border); border-radius: 6px; padding: 14px 18px; font-size: 20px; line-height: 1.5; }
 .pres-notes:empty::before { content: "Заметок к этому слайду нет"; color: var(--muted); font-style: italic; }
 .pres-notes p { margin: 0 0 .6em; }
 body.presenter .counter { right: calc(38% + 16px); }
 body.presenter .progress { width: 62%; }
+
+/* окно докладчика (клавиша S): то же, что режим P, плюс статус синхронизации */
+.pres-status { display: none; font-size: 14px; color: var(--muted); }
+body.speaker .pres-status { display: block; }
+.pres-status .black { color: #fff; background: #b42318; padding: 1px 6px; border-radius: 3px; margin-left: 6px; }
+body.speaker.blackout .viewport { visibility: visible; opacity: .35; }
+body.speaker.blackout { background: var(--bg); }
+
+.toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 30; max-width: calc(100% - 32px);
+  background: var(--fg); color: var(--slide-bg); font: 15px system-ui, sans-serif; padding: 10px 16px;
+  border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.3); opacity: 0; pointer-events: none; transition: opacity .2s;
+}
+.toast.show { opacity: 1; }
 
 /* ---------- печать / PDF ---------- */
 @media print {
@@ -206,11 +229,11 @@ body.presenter .progress { width: 62%; }
     -webkit-print-color-adjust: exact; print-color-adjust: exact;
   }
   .fragment { opacity: 1 !important; transform: none !important; }
-  .progress, .counter, .overlay, .presenter-ui { display: none !important; }
+  .progress, .counter, .overlay, .presenter-ui, .toast { display: none !important; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fragment, .progress > span { transition: none; }
+  .fragment, .progress > span, .toast { transition: none; }
 }
 
 :root { --slide-w: 1280px; --slide-h: 720px; }
@@ -220,15 +243,18 @@ body.presenter .progress { width: 62%; }
 <body data-theme="dark">
 <main class="viewport" aria-live="polite">
 <div class="stage">
-<section class="slide center title" data-index="0" data-title="md-slides" role="region" aria-label="Слайд 1 из 7">
+<section class="slide center title" data-index="0" data-title="md-slides" role="region" aria-label="Слайд 1 из 11">
+<div class="slide-content">
 <h1>md-slides</h1>
 <p>Презентации из <strong>Markdown</strong> в один HTML-файл</p>
 <p>Нажмите <code>?</code>, чтобы увидеть горячие клавиши</p>
+</div>
 <aside class="notes"><p>Это заметка докладчика. Нажмите <strong>P</strong>, чтобы открыть режим докладчика с таймером и следующим слайдом.</p></aside>
-<div class="footer"><span>md-slides · демо</span><span>1 / 7</span></div>
+<div class="footer"><span>md-slides · демо</span><span>1 / 11</span></div>
 </section>
 
-<section class="slide" data-index="1" data-title="Зачем это нужно" role="region" aria-label="Слайд 2 из 7">
+<section class="slide" data-index="1" data-title="Зачем это нужно" role="region" aria-label="Слайд 2 из 11">
+<div class="slide-content">
 <h2>Зачем это нужно</h2>
 <ul>
 <li>Пишете слайды в любимом редакторе</li>
@@ -239,10 +265,12 @@ body.presenter .progress { width: 62%; }
 <blockquote>
 <p>Хорошая презентация — это текст, а не набор картинок.</p>
 </blockquote>
-<div class="footer"><span>md-slides · демо</span><span>2 / 7</span></div>
+</div>
+<div class="footer"><span>md-slides · демо</span><span>2 / 11</span></div>
 </section>
 
-<section class="slide" data-index="2" data-title="Пошаговое появление" role="region" aria-label="Слайд 3 из 7">
+<section class="slide" data-index="2" data-title="Пошаговое появление" role="region" aria-label="Слайд 3 из 11">
+<div class="slide-content">
 <h2>Пошаговое появление</h2>
 <p>Пункты списка появляются по одному:</p>
 <ul>
@@ -250,11 +278,13 @@ body.presenter .progress { width: 62%; }
 <li class="fragment">Потом реализация</li>
 <li class="fragment">И наконец <del>баги</del> тесты</li>
 </ul>
+</div>
 <aside class="notes"><p>Директива <code>&lt;!-- fragments --&gt;</code> включает пошаговое появление пунктов.</p></aside>
-<div class="footer"><span>md-slides · демо</span><span>3 / 7</span></div>
+<div class="footer"><span>md-slides · демо</span><span>3 / 11</span></div>
 </section>
 
-<section class="slide" data-index="3" data-title="Код с подсветкой" role="region" aria-label="Слайд 4 из 7">
+<section class="slide" data-index="3" data-title="Код с подсветкой" role="region" aria-label="Слайд 4 из 11">
+<div class="slide-content">
 <h2>Код с подсветкой</h2>
 <pre data-lang="python"><code class="language-python"><span class="tok-keyword">from</span> pathlib <span class="tok-keyword">import</span> Path
 
@@ -263,10 +293,12 @@ body.presenter .progress { width: 62%; }
     deck = <span class="tok-function">parse_deck</span>(source.<span class="tok-function">read_text</span>())
     <span class="tok-keyword">return</span> <span class="tok-function">render</span>(deck, theme=<span class="tok-string">&quot;dark&quot;</span>)  <span class="tok-comment"># 4 темы на выбор</span></code></pre>
 <pre data-lang="bash"><code class="language-bash">md-slides build talk.md --theme light --embed-images</code></pre>
-<div class="footer"><span>md-slides · демо</span><span>4 / 7</span></div>
+</div>
+<div class="footer"><span>md-slides · демо</span><span>4 / 11</span></div>
 </section>
 
-<section class="slide" data-index="4" data-title="Таблицы" role="region" aria-label="Слайд 5 из 7">
+<section class="slide" data-index="4" data-title="Таблицы" role="region" aria-label="Слайд 5 из 11">
+<div class="slide-content">
 <h2>Таблицы</h2>
 <table>
 <thead>
@@ -280,10 +312,12 @@ body.presenter .progress { width: 62%; }
 </tbody>
 </table>
 <p>Переключение темы прямо во время показа: клавиша <code>T</code>.</p>
-<div class="footer"><span>md-slides · демо</span><span>5 / 7</span></div>
+</div>
+<div class="footer"><span>md-slides · демо</span><span>5 / 11</span></div>
 </section>
 
-<section class="slide" data-index="5" data-title="Списки задач" role="region" aria-label="Слайд 6 из 7">
+<section class="slide" data-index="5" data-title="Списки задач" role="region" aria-label="Слайд 6 из 11">
+<div class="slide-content">
 <h2>Списки задач</h2>
 <ul class="tasks">
 <li class="task"><input type="checkbox" disabled checked> Парсер Markdown</li>
@@ -295,13 +329,76 @@ body.presenter .progress { width: 62%; }
 <li>запустите <code>md-slides serve slides.md</code></li>
 </ul></li>
 </ul>
-<div class="footer"><span>md-slides · демо</span><span>6 / 7</span></div>
+</div>
+<div class="footer"><span>md-slides · демо</span><span>6 / 11</span></div>
 </section>
 
-<section class="slide center" data-index="6" data-title="Спасибо!" style="background:#1d3b8a;color:#ffffff" role="region" aria-label="Слайд 7 из 7">
+<section class="slide" data-index="6" data-title="Два экрана" role="region" aria-label="Слайд 7 из 11">
+<div class="slide-content">
+<h2>Два экрана</h2>
+<p>Нажмите <code>S</code> — откроется <strong>окно докладчика</strong>:</p>
+<ul>
+<li>заметки, таймер, часы и следующий слайд</li>
+<li>перетащите его на ноутбук, а зал оставьте на проекторе</li>
+<li>листать можно в любом окне — второе следует за ним</li>
+<li><code>B</code> в окне докладчика затемняет только экран зала</li>
+</ul>
+</div>
+<aside class="notes"><p>Окна синхронизируются через postMessage (работает даже для файла, открытого с диска) и BroadcastChannel (вкладки при md-slides serve).</p></aside>
+<div class="footer"><span>md-slides · демо</span><span>7 / 11</span></div>
+</section>
+
+<section class="slide" data-index="7" data-title="Своя тема" role="region" aria-label="Слайд 8 из 11">
+<div class="slide-content">
+<h2>Своя тема</h2>
+<pre data-lang="bash"><code class="language-bash">md-slides theme new brand.css --from dark   <span class="tok-comment"># шаблон с 17 переменными</span>
+md-slides theme check brand.css             <span class="tok-comment"># все ли переменные заданы</span>
+md-slides build talk.md --theme-file brand.css</code></pre>
+<p>Или во front matter: <code>theme-file: brand.css</code>. Своя тема попадает и в переключатель <code>T</code>.</p>
+</div>
+<div class="footer"><span>md-slides · демо</span><span>8 / 11</span></div>
+</section>
+
+<section class="slide" data-index="8" data-title="Автоподгонка" role="region" aria-label="Слайд 9 из 11">
+<div class="slide-content">
+<h2>Автоподгонка</h2>
+<p>Если текст не помещается, слайд аккуратно уменьшается (но не меньше 50 %):</p>
+<ul>
+<li>Первый пункт длинного списка</li>
+<li>Второй пункт длинного списка</li>
+<li>Третий пункт длинного списка</li>
+<li>Четвёртый пункт длинного списка</li>
+<li>Пятый пункт длинного списка</li>
+<li>Шестой пункт длинного списка</li>
+<li>Седьмой пункт длинного списка</li>
+<li>Восьмой пункт длинного списка</li>
+<li>Девятый пункт длинного списка</li>
+<li>Отключить для слайда: <code>&lt;!-- fit: off --&gt;</code></li>
+</ul>
+</div>
+<div class="footer"><span>md-slides · демо</span><span>9 / 11</span></div>
+</section>
+
+<section class="slide" data-index="9" data-title="Проверка перед показом" role="region" aria-label="Слайд 10 из 11">
+<div class="slide-content">
+<h2>Проверка перед показом</h2>
+<pre data-lang="text"><code class="language-text">$ md-slides lint talk.md
+talk.md:8 [слайд 2] ⚠ директива «clas» неизвестна  (unknown-directive)
+    → возможно, имелось в виду «class»
+talk.md:14 [слайд 3] ⚠ содержимое ≈143% высоты слайда —
+                     текст будет уменьшен до 70%  (overflow)
+talk.md:34 [слайд 4] ✗ картинка не найдена: chart.png  (missing-image)</code></pre>
+<p>16 правил, форматы <code>text</code> / <code>json</code> / <code>github</code>, код возврата для CI.</p>
+</div>
+<div class="footer"><span>md-slides · демо</span><span>10 / 11</span></div>
+</section>
+
+<section class="slide center" data-index="10" data-title="Спасибо!" style="background:#1d3b8a;color:#ffffff" role="region" aria-label="Слайд 11 из 11">
+<div class="slide-content">
 <h1>Спасибо!</h1>
 <p><a href="https://github.com/mrsolo743-dot/md-slides">github.com/mrsolo743-dot/md-slides</a></p>
-<div class="footer"><span>md-slides · демо</span><span>7 / 7</span></div>
+</div>
+<div class="footer"><span>md-slides · демо</span><span>11 / 11</span></div>
 </section>
 </div>
 </main>
@@ -309,6 +406,7 @@ body.presenter .progress { width: 62%; }
 <div class="counter" aria-hidden="true"></div>
 
 <aside class="presenter-ui" aria-label="Панель докладчика">
+  <div class="pres-status" id="pres-status"></div>
   <div class="pres-clock"><span id="pres-timer">00:00</span><small>сейчас <span id="pres-clock">--:--</span> · R — сброс</small></div>
   <div class="pres-next-label">Следующий слайд</div>
   <div class="pres-next"></div>
@@ -325,6 +423,7 @@ body.presenter .progress { width: 62%; }
       <tr><td><kbd>G</kbd></td><td>Перейти к слайду по номеру или заголовку</td></tr>
       <tr><td><kbd>O</kbd></td><td>Обзор всех слайдов</td></tr>
       <tr><td><kbd>P</kbd></td><td>Режим докладчика: заметки, таймер, следующий слайд</td></tr>
+      <tr><td><kbd>S</kbd></td><td>Окно докладчика для второго экрана (окна листаются вместе)</td></tr>
       <tr><td><kbd>R</kbd></td><td>Сбросить таймер</td></tr>
       <tr><td><kbd>F</kbd></td><td>Полный экран</td></tr>
       <tr><td><kbd>T</kbd></td><td>Сменить тему</td></tr>
@@ -344,7 +443,7 @@ body.presenter .progress { width: 62%; }
   <div class="overview-grid"></div>
 </div>
 
-<script type="application/json" id="md-slides-config">{"title": "md-slides — презентации из Markdown", "themes": ["light", "dark", "terminal", "sepia"], "width": 1280, "height": 720, "live": false}</script>
+<script type="application/json" id="md-slides-config">{"title": "md-slides — презентации из Markdown", "themes": ["light", "dark", "terminal", "sepia"], "fit": true, "width": 1280, "height": 720, "live": false}</script>
 <script>
 /* md-slides: навигация и интерфейс презентации. Без зависимостей. */
 (function () {
@@ -367,11 +466,13 @@ body.presenter .progress { width: 62%; }
   const presNext = document.querySelector(".pres-next");
   const presTimer = document.getElementById("pres-timer");
   const presClock = document.getElementById("pres-clock");
+  const presStatus = document.getElementById("pres-status");
 
   const W = config.width, H = config.height;
   const total = slides.length;
   let current = 0;
   let timerStart = null;
+  const isSpeaker = new URLSearchParams(location.search).has("speaker");
 
   // ---------------------------------------------------------------- состояние
   const fragmentsOf = (i) => Array.from(slides[i].querySelectorAll(".fragment"));
@@ -393,12 +494,14 @@ body.presenter .progress { width: 62%; }
     setFragments(current, fragments === "all" ? Infinity : 0);
     progress.style.width = (total > 1 ? (current / (total - 1)) * 100 : 100) + "%";
     counter.textContent = current + 1 + " / " + total;
-    document.title = (slide.dataset.title ? slide.dataset.title + " — " : "") + config.title;
+    document.title = (isSpeaker ? "Докладчик — " : "") +
+      (slide.dataset.title ? slide.dataset.title + " — " : "") + config.title;
     if (updateHash) {
       const hash = "#" + (current + 1);
       if (location.hash !== hash) history.replaceState(null, "", hash);
     }
     updatePresenter();
+    broadcast();
   }
 
   function next() {
@@ -406,6 +509,7 @@ body.presenter .progress { width: 62%; }
     const shown = visibleFragments(current);
     if (shown < frags.length) {
       setFragments(current, shown + 1);
+      broadcast();
       return;
     }
     if (current < total - 1) show(current + 1);
@@ -415,6 +519,7 @@ body.presenter .progress { width: 62%; }
     const shown = visibleFragments(current);
     if (shown > 0) {
       setFragments(current, shown - 1);
+      broadcast();
       return;
     }
     if (current > 0) show(current - 1, { fragments: "all" });
@@ -426,6 +531,189 @@ body.presenter .progress { width: 62%; }
     const scale = Math.min(rect.width / W, rect.height / H) * 0.96;
     stage.style.setProperty("--scale", String(Math.max(scale, 0.05)));
     if (body.classList.contains("presenter")) fitPreview();
+  }
+
+  // ----------------------------------------------------------- автоподгонка
+  // Если содержимое не помещается на слайд, обёртка .slide-content
+  // уменьшается через transform. Чтобы вёрстка внутри не «поехала», обёртке
+  // задаётся увеличенный в 1/f раз размер, и после масштаба она ровно
+  // занимает область слайда. Размер слайда фиксирован (W×H до общего
+  // масштаба сцены), поэтому пересчёт нужен только после загрузки
+  // картинок и шрифтов, а не при изменении окна.
+  const MIN_FIT = 0.5;
+
+  function fitSlide(slide) {
+    const content = slide.querySelector(":scope > .slide-content");
+    if (!content) return 1;
+    content.classList.remove("fitted");
+    content.style.transform = content.style.width = content.style.height = "";
+    delete slide.dataset.scale;
+    const enabled = slide.dataset.fit ? slide.dataset.fit === "on" : config.fit !== false;
+    if (!enabled) return 1;
+
+    const measuring = !slide.classList.contains("active");
+    if (measuring) slide.classList.add("measuring");
+    const cs = getComputedStyle(slide);
+    const availH = slide.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const availW = slide.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    content.classList.add("fitted"); // естественная высота, без растягивания
+    const needH = content.offsetHeight;
+    const needW = content.scrollWidth;
+    let f = 1;
+    if (needH > availH + 1) f = Math.min(f, availH / needH);
+    if (needW > availW + 1) f = Math.min(f, availW / needW);
+    if (f < 1) {
+      // При масштабе f обёртка шире в 1/f раз, текст переносится реже и
+      // становится ниже — значит, f из первого замера занижен. Ищем
+      // наибольший f, при котором содержимое помещается (высота монотонно
+      // растёт вместе с f), двоичным поиском за несколько замеров.
+      const fits = (k) => {
+        content.style.width = availW / k + "px";
+        return content.offsetHeight * k <= availH + 1 && content.scrollWidth <= availW / k + 1;
+      };
+      let lo = Math.max(f, MIN_FIT), hi = 1;
+      if (!fits(lo)) {
+        f = MIN_FIT; // не помещается даже при минимуме — линтер предупредит
+      } else {
+        for (let step = 0; step < 8 && hi - lo > 0.005; step++) {
+          const mid = (lo + hi) / 2;
+          if (fits(mid)) lo = mid; else hi = mid;
+        }
+        f = lo;
+      }
+      content.style.width = availW / f + "px";
+      content.style.height = availH / f + "px";
+      content.style.transform = "scale(" + f.toFixed(4) + ")";
+      slide.dataset.scale = f.toFixed(2);
+    } else {
+      content.classList.remove("fitted");
+    }
+    if (measuring) slide.classList.remove("measuring");
+    return f;
+  }
+
+  function fitAll() {
+    slides.forEach(fitSlide);
+  }
+
+  // ---------------------------------------------------------------- уведомления
+  let toastEl = null, toastTimer = null;
+  function toast(text) {
+    if (!toastEl) {
+      toastEl = document.createElement("div");
+      toastEl.className = "toast";
+      toastEl.setAttribute("role", "status");
+      body.appendChild(toastEl);
+    }
+    toastEl.textContent = text;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove("show"), 3500);
+  }
+
+  // ------------------------------------------------- окно докладчика и синхронизация
+  // Окна одной презентации обмениваются состоянием {номер слайда, фрагменты,
+  // затемнение}. Два канала: postMessage между окном и открытым из него окном
+  // докладчика (работает и для file://) и BroadcastChannel для любых вкладок
+  // того же источника (например, при md-slides serve). Одно сообщение может
+  // прийти по обоим каналам, причём каналы не упорядочены между собой, поэтому
+  // у каждого отправителя есть счётчик seq: устаревшие сообщения отбрасываются.
+  // Флаг applying не даёт принятому состоянию разойтись эхом обратно.
+  const selfId = Math.random().toString(36).slice(2);
+  const peers = new Set();
+  let channel = null;
+  let applying = false;
+  let linked = false;
+  let seq = 0;
+  const lastSeq = Object.create(null);
+
+  function stateMessage(kind) {
+    return {
+      type: "md-slides", kind: kind, from: selfId, seq: ++seq, deck: config.title,
+      index: current, fragments: visibleFragments(current), blackout: body.classList.contains("blackout"),
+    };
+  }
+
+  function send(msg) {
+    peers.forEach((w) => {
+      if (!w || w.closed) { peers.delete(w); return; }
+      try { w.postMessage(msg, "*"); } catch (e) { /* окно недоступно */ }
+    });
+    if (channel) {
+      try { channel.postMessage(msg); } catch (e) { /* канал закрыт */ }
+    }
+  }
+
+  function broadcast() {
+    if (!applying) send(stateMessage("state"));
+  }
+
+  function receive(msg) {
+    if (!msg || msg.type !== "md-slides" || msg.from === selfId || msg.deck !== config.title) return;
+    if (typeof msg.from !== "string" || !Number.isInteger(msg.seq)) return;
+    if (lastSeq[msg.from] !== undefined && msg.seq <= lastSeq[msg.from]) return; // дубль или устаревшее
+    lastSeq[msg.from] = msg.seq;
+    linked = true;
+    if (msg.kind === "hello") {
+      send(stateMessage("state"));
+    } else if (msg.kind === "state" && Number.isInteger(msg.index)) {
+      applying = true;
+      try {
+        if (msg.index !== current) show(msg.index);
+        const n = Math.max(0, Math.min(fragmentsOf(current).length, msg.fragments | 0));
+        setFragments(current, n);
+        body.classList.toggle("blackout", !!msg.blackout);
+      } finally {
+        applying = false;
+      }
+    }
+    updateStatus();
+  }
+
+  try {
+    if ("BroadcastChannel" in window) {
+      channel = new BroadcastChannel("md-slides:" + config.title);
+      channel.onmessage = (e) => receive(e.data);
+    }
+  } catch (e) { channel = null; /* например, file:// в некоторых браузерах */ }
+
+  window.addEventListener("message", (e) => {
+    // принимаем только от окон, с которыми связаны сами: окно зала — от открытого
+    // им окна докладчика, окно докладчика — от открывшего его окна зала
+    if (!e.source) return;
+    if (e.origin !== "null" && location.origin !== "null" && e.origin !== location.origin) return;
+    if (peers.has(e.source) || (isSpeaker && e.source === window.opener)) receive(e.data);
+  });
+
+  function updateStatus() {
+    if (!presStatus || !isSpeaker) return;
+    presStatus.textContent = "Слайд " + (current + 1) + " из " + total + " · " +
+      (linked ? "окно зала подключено" : "ждём окно зала…");
+    if (body.classList.contains("blackout")) {
+      const b = document.createElement("span");
+      b.className = "black";
+      b.textContent = "экран затемнён";
+      presStatus.appendChild(b);
+    }
+  }
+
+  function openSpeaker() {
+    if (isSpeaker) { toast("Это и есть окно докладчика"); return; }
+    const url = location.href.split("#")[0].split("?")[0] + "?speaker#" + (current + 1);
+    let w = null;
+    try { w = window.open(url, "md-slides-speaker", "popup,width=1200,height=720"); } catch (e) { w = null; }
+    if (!w) {
+      toast("Браузер заблокировал окно — разрешите всплывающие окна для этой страницы");
+      return;
+    }
+    peers.add(w);
+    toast("Окно докладчика открыто — перетащите его на свой экран");
+  }
+
+  function toggleBlackout() {
+    body.classList.toggle("blackout");
+    broadcast();
+    updateStatus();
   }
 
   // ---------------------------------------------------------------- оверлеи
@@ -535,7 +823,7 @@ body.presenter .progress { width: 62%; }
 
   function tick() {
     if (!body.classList.contains("presenter")) return;
-    presTimer.textContent = fmt(Date.now() - timerStart);
+    presTimer.textContent = fmt(Date.now() - (timerStart === null ? Date.now() : timerStart));
     const now = new Date();
     presClock.textContent = String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
   }
@@ -546,6 +834,7 @@ body.presenter .progress { width: 62%; }
   }
 
   function updatePresenter() {
+    updateStatus();
     if (!body.classList.contains("presenter")) return;
     const notes = slides[current].querySelector(".notes");
     presNotes.innerHTML = notes ? notes.innerHTML : "";
@@ -580,6 +869,7 @@ body.presenter .progress { width: 62%; }
     const idx = themes.indexOf(body.dataset.theme);
     body.dataset.theme = themes[(idx + 1) % themes.length];
     try { localStorage.setItem(themeKey, body.dataset.theme); } catch (e) { /* нет хранилища */ }
+    fitAll(); // у тем разные шрифты — подгонку нужно пересчитать
   }
 
   try {
@@ -631,7 +921,8 @@ body.presenter .progress { width: 62%; }
       case "t": case "T": cycleTheme(); break;
       case "g": case "G": openGoto(); break;
       case "o": case "O": openOverview(); break;
-      case "b": case "B": case ".": body.classList.toggle("blackout"); break;
+      case "b": case "B": case ".": toggleBlackout(); break;
+      case "s": case "S": openSpeaker(); break;
       case "r": case "R": timerStart = Date.now(); tick(); break;
       case "?": closeOverlays(); overlays.help.classList.add("open"); break;
       default: return;
@@ -681,13 +972,35 @@ body.presenter .progress { width: 62%; }
   // ---------------------------------------------------------------- старт
   const start = parseInt(location.hash.slice(1), 10);
   current = 0;
+  if (isSpeaker) {
+    body.classList.add("presenter", "speaker");
+    timerStart = Date.now();
+    if (window.opener) peers.add(window.opener);
+  }
+  fitAll();
   fit();
+  applying = true; // начальный показ не рассылаем: окно докладчика сначала спросит состояние
   show(isNaN(start) ? 0 : start - 1);
+  applying = false;
+  if (isSpeaker) {
+    send(stateMessage("hello"));
+  }
+  tick();
+
+  // картинки и шрифты меняют высоту содержимого — подгоняем ещё раз
+  window.addEventListener("load", fitAll);
+  stage.querySelectorAll("img").forEach((img) => {
+    if (!img.complete) img.addEventListener("load", () => fitSlide(img.closest(".slide")));
+  });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitAll).catch(() => {});
 
   // API для отладки и тестов.
   window.mdSlides = {
-    next, prev, show, total,
+    next, prev, show, total, fitAll, openSpeaker,
     get current() { return current; },
+    get speaker() { return isSpeaker; },
+    get peers() { return peers.size; },
+    scaleOf: (i) => parseFloat(slides[i].dataset.scale || "1"),
     get visibleFragments() { return visibleFragments(current); },
   };
 })();

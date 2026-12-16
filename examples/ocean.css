@@ -1,0 +1,32 @@
+/* Тема «ocean» для md-slides (пример из examples/).
+ *
+ * Подключение:  md-slides build talk.md --theme-file ocean.css
+ * или во front matter:  theme-file: ocean.css
+ * Проверка:     md-slides theme check ocean.css
+ */
+
+[data-theme="ocean"] {
+  --bg:            #06263a;                  /* фон страницы вокруг слайда */
+  --slide-bg:      #f3f8fb;                  /* фон слайда */
+  --fg:            #0d2b3e;                  /* основной цвет текста */
+  --muted:         #4f6b7d;                  /* второстепенный текст: колонтитул, подписи, h4–h6 */
+  --accent:        #0b7fa8;                  /* акцент: заголовки h2, ссылки, жирный, прогресс-бар */
+  --code-bg:       #e3eef4;                  /* фон блоков кода и шапки таблиц */
+  --code-fg:       #0d2b3e;                  /* текст в блоках кода */
+  --border:        #c3d7e2;                  /* рамки таблиц, кода, панелей */
+  --quote:         #12a3a0;                  /* полоса слева у цитат */
+  --tok-keyword:   #7a3db8;                  /* подсветка: ключевые слова */
+  --tok-string:    #13795b;                  /* подсветка: строки */
+  --tok-comment:   #7d93a1;                  /* подсветка: комментарии */
+  --tok-number:    #c25b12;                  /* подсветка: числа */
+  --tok-builtin:   #0b7fa8;                  /* подсветка: встроенные функции и типы */
+  --tok-function:  #1d5fd1;                  /* подсветка: имена функций */
+  --tok-decorator: #c25b12;                  /* подсветка: декораторы */
+  --tok-variable:  #b4235a;                  /* подсветка: переменные ($var в Bash) */
+  /* --font:          Georgia, serif;   — свой шрифт */
+}
+
+/* Можно стилизовать и отдельные элементы, но только внутри своей темы: */
+[data-theme="ocean"] .slide h1 { color: var(--accent); }
+[data-theme="ocean"] .slide h2 { border-bottom: 4px solid var(--quote); padding-bottom: .15em; align-self: flex-start; }
+[data-theme="ocean"] .slide.center h2 { align-self: center; }

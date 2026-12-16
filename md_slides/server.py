@@ -18,7 +18,7 @@ from typing import Optional
 from urllib.parse import unquote, urlparse
 
 from .deck import parse_deck
-from .render import BuildError, BuildOptions, build_html
+from .render import BuildError, BuildOptions, build_html, theme_file_path
 from .watch import FileWatcher
 
 _ERROR_PAGE = """<!doctype html><meta charset="utf-8"><title>Ошибка сборки</title>
@@ -30,10 +30,13 @@ _ERROR_PAGE = """<!doctype html><meta charset="utf-8"><title>Ошибка сбо
 class PreviewState:
     """Текущая сборка и её версия; потокобезопасна."""
 
-    def __init__(self, source: Path, theme: Optional[str] = None, aspect: Optional[str] = None):
+    def __init__(self, source: Path, theme: Optional[str] = None, aspect: Optional[str] = None,
+                 theme_file: Optional[Path] = None):
         self.source = Path(source)
         self.theme = theme
         self.aspect = aspect
+        self.theme_file = Path(theme_file) if theme_file else None
+        self.watched: list[Path] = []
         self.version = 0
         self.html = ""
         self.warnings: list[str] = []
@@ -41,14 +44,21 @@ class PreviewState:
         self.rebuild()
 
     def rebuild(self) -> None:
-        opts = BuildOptions(theme=self.theme, aspect=self.aspect, base_dir=self.source.parent, live_reload=True)
+        opts = BuildOptions(theme=self.theme, aspect=self.aspect, base_dir=self.source.parent,
+                            live_reload=True, theme_file=self.theme_file)
+        watched: list[Path] = []
         try:
-            page = build_html(parse_deck(self.source.read_text(encoding="utf-8")), opts)
+            deck = parse_deck(self.source.read_text(encoding="utf-8"))
+            tf = theme_file_path(deck, opts)
+            if tf is not None:
+                watched.append(tf)
+            page = build_html(deck, opts)
         except (BuildError, OSError, UnicodeDecodeError) as exc:
             page = _ERROR_PAGE.format(html.escape(str(exc)))
         with self._lock:
             self.html = page
             self.warnings = opts.warnings
+            self.watched = watched
             self.version += 1
 
     def snapshot(self) -> tuple[int, str]:
@@ -91,9 +101,9 @@ def make_handler(state: PreviewState):
 
 
 def create_server(source: Path, port: int = 8000, theme: Optional[str] = None,
-                  aspect: Optional[str] = None, interval: float = 0.5):
+                  aspect: Optional[str] = None, interval: float = 0.5, theme_file: Optional[Path] = None):
     """Создаёт (но не запускает) сервер и наблюдатель. Возвращает (server, watcher, state)."""
-    state = PreviewState(source, theme=theme, aspect=aspect)
+    state = PreviewState(source, theme=theme, aspect=aspect, theme_file=theme_file)
     server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(state))
-    watcher = FileWatcher(source, state.rebuild, interval=interval)
+    watcher = FileWatcher(source, state.rebuild, interval=interval, extra=lambda: list(state.watched))
     return server, watcher, state
